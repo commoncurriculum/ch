@@ -59,7 +59,7 @@ defmodule Ch.Connection do
           {:ok, _conn} = HTTP.close(conn)
           {:error, reason}
 
-        {disconnect, reason, conn} when disconnect in [:disconnect, :disconnect_and_retry] ->
+        {:disconnect, reason, conn} ->
           {:ok, _conn} = HTTP.close(conn)
           {:error, reason}
       end

@@ -37,7 +37,8 @@ defmodule Ch.MixProject do
   defp deps do
     [
       {:mint, "~> 1.11"},
-      {:db_connection, "~> 2.10.1"},
+      {:db_connection,
+       github: "commoncurriculum/db_connection", ref: "12a6e53a38a68939b2f96de06e53d7f928f89443"},
       {:telemetry, "~> 1.0"},
       {:jason, "~> 1.0"},
       {:decimal, "~> 3.0"},

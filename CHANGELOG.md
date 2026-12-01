@@ -15,6 +15,8 @@
   - If an INSERT commits but its response is lost, Ch returns a connection error without repeating the completed write.
   - Require Mint 1.11 or newer so nonblocking receive probes keep healthy connections open on timeout.
 
+- Keep the socket in active mode between requests and implement DBConnection's `handle_info/2`, so a connection ClickHouse closes while it waits in the pool is reconnected right away instead of being handed to the next query.
+
 ## 0.9.3 (2026-10-15)
 
 - Preserve fractional seconds when Ecto casts `Time64` values; RowBinary encoding applies the declared precision. https://github.com/plausible/ch/pull/469

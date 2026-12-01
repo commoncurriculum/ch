@@ -7,6 +7,7 @@
 - The stop event carries `:num_rows` and covers decoding the result.
 - An insert `Ch.stream/4` whose source raises before its last chunk closes the connection, so ClickHouse commits none of it, and its query stops with a `%Ch.Error{}`.
 - A query whose caller is killed while it runs emits no stop event: the connection process cannot see it. A stream whose caller times out is stopped by the pool when it disconnects.
+- Fix RowBinary encoding of empty `Dynamic` arrays, which omitted the array-length byte and made ClickHouse reject the value (`Serialization is not implemented for type Nothing`). https://github.com/plausible/ch/pull/474
 
 ## 0.9.3 (2026-10-15)
 

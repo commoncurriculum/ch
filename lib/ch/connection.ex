@@ -84,30 +84,16 @@ defmodule Ch.Connection do
   def ping(conn) do
     headers = [{"user-agent", @user_agent}]
 
-    with {:ok, conn} <- ensure_connected(conn),
-         {:ok, conn, _response} <- request(conn, "GET", "/ping", headers, _body = "", _opts = []) do
-      {:ok, conn}
-    else
-      {failure, error, conn} when failure in [:error, :disconnect_and_retry] ->
-        {:disconnect, error, conn}
-
-      {:disconnect, _error, _conn} = disconnect ->
-        disconnect
+    case request(conn, "GET", "/ping", headers, _body = "", _opts = []) do
+      {:ok, conn, _response} -> {:ok, conn}
+      {:error, error, conn} -> {:disconnect, error, conn}
+      {:disconnect, _error, _conn} = disconnect -> disconnect
     end
   end
 
   @impl true
   @spec checkout(conn) :: {:ok, conn}
   def checkout(conn), do: {:ok, conn}
-
-  @impl true
-  def handle_info(message, conn) do
-    case HTTP.stream(conn, message) do
-      :unknown -> :ok
-      {:error, _conn, reason, _responses} -> {:disconnect, reason}
-      {:ok, _conn, _responses} -> {:disconnect, Error.exception("unexpected HTTP response")}
-    end
-  end
 
   # we "support" these four tx callbacks for Repo.checkout
   # even though ClickHouse doesn't support txs
@@ -308,7 +294,7 @@ defmodule Ch.Connection do
   def handle_deallocate(_query, %Result{} = result, _opts, {conn, _reader}) do
     case HTTP.open_request_count(conn) do
       0 ->
-        {:ok, %{result | data: []}, conn |> idle() |> telemetry_finish(nil)}
+        {:ok, %{result | data: []}, telemetry_finish(conn, nil)}
 
       1 ->
         error =
@@ -396,46 +382,23 @@ defmodule Ch.Connection do
 
   defp ensure_connected(conn) do
     if HTTP.open?(conn) do
-      with {:ok, conn} <- passive(conn) do
-        # Mint 1.11 keeps a healthy connection open when this nonblocking probe times out.
-        # Mint PR: https://github.com/elixir-mint/mint/pull/486
-        # Ch discussion: https://github.com/plausible/ch/pull/304
-        case HTTP.recv(conn, 0, 0) do
-          {:error, conn, %Mint.TransportError{reason: :timeout}, []} ->
-            {:ok, conn}
+      # Mint 1.11 keeps a healthy connection open when this nonblocking probe times out.
+      # Mint PR: https://github.com/elixir-mint/mint/pull/486
+      # Ch discussion: https://github.com/plausible/ch/pull/304
+      case HTTP.recv(conn, 0, 0) do
+        {:error, conn, %Mint.TransportError{reason: :timeout}, []} ->
+          {:ok, conn}
 
-          {:error, conn, reason, _responses} ->
-            {:disconnect_and_retry, reason, conn}
+        {:error, conn, reason, _responses} ->
+          {:disconnect_and_retry, reason, conn}
 
-          {:ok, conn, _responses} ->
-            reason = Error.exception("unexpected HTTP response before sending a request")
-            {:disconnect_and_retry, reason, conn}
-        end
+        {:ok, conn, _responses} ->
+          reason = Error.exception("unexpected HTTP response before sending a request")
+          {:disconnect_and_retry, reason, conn}
       end
     else
       reason = Mint.HTTPError.exception(reason: :closed, module: HTTP)
       {:disconnect_and_retry, reason, conn}
-    end
-  end
-
-  # Between requests the socket is in active mode, so the connection process
-  # hears ClickHouse close it while it waits in the pool (see handle_info/2).
-  defp idle(conn) do
-    with true <- HTTP.open?(conn),
-         {:ok, conn} <- HTTP.set_mode(conn, :active) do
-      conn
-    else
-      _ -> conn
-    end
-  end
-
-  defp passive(conn) do
-    case HTTP.set_mode(conn, :passive) do
-      {:ok, conn} ->
-        {:ok, conn}
-
-      {:error, reason} ->
-        {:disconnect_and_retry, Mint.TransportError.exception(reason: reason), conn}
     end
   end
 
@@ -593,7 +556,7 @@ defmodule Ch.Connection do
     case HTTP.recv(conn, 0, timeout) do
       {:ok, conn, responses} ->
         case handle_all_responses(responses, acc) do
-          {:ok, responses} -> {:ok, idle(conn), responses}
+          {:ok, responses} -> {:ok, conn, responses}
           {:more, acc} -> recv_all(conn, acc, timeout)
         end
 

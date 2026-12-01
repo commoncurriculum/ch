@@ -374,43 +374,6 @@ defmodule Ch.FaultsTest do
 
     # TODO non-chunked request
 
-    test "reconnects as soon as the server closes an idle connection", ctx do
-      %{port: port, listen: listen, clickhouse: clickhouse, query_options: query_options} = ctx
-
-      log =
-        capture_async_log(fn ->
-          {:ok, conn} = Ch.start_link(port: port, idle_interval: 60_000)
-
-          # connect
-          {:ok, mint} = :gen_tcp.accept(listen)
-
-          # handshake
-          :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
-          :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
-
-          :ok = DBConnection.run(conn, fn _conn -> :ok end)
-          :ok = :gen_tcp.close(mint)
-
-          # reconnect, with no query to discover the close
-          {:ok, mint} = :gen_tcp.accept(listen, 1_000)
-          {:ok, clickhouse} = :gen_tcp.connect({127, 0, 0, 1}, 8123, @socket_opts)
-
-          # handshake
-          :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
-          :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
-
-          select = Task.async(fn -> Ch.query(conn, "select 1 + 1", [], query_options) end)
-
-          # select 1 + 1, the only request it sends
-          :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
-          :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
-
-          assert {:ok, %{rows: [[2]]}} = Task.await(select)
-        end)
-
-      assert log =~ "disconnected: ** (Mint.TransportError) socket closed"
-    end
-
     test "reconnects after closed before streaming request", ctx do
       %{port: port, listen: listen, clickhouse: clickhouse, query_options: query_options} = ctx
 

@@ -133,15 +133,9 @@ defmodule Ch.Connection do
 
   @impl true
   def handle_declare(query, params, opts, conn) do
-    case ensure_connected(conn) do
-      {:ok, conn} ->
-        conn
-        |> telemetry_start(query, opts)
-        |> traced(&declare(query, params, opts, &1))
-
-      {:disconnect_and_retry, reason, conn} ->
-        {:disconnect, reason, conn}
-    end
+    conn
+    |> telemetry_start(query, opts)
+    |> traced(&declare(query, params, opts, &1))
   end
 
   defp declare(query, params, opts, conn) do
@@ -152,7 +146,8 @@ defmodule Ch.Connection do
     headers = headers(conn, extra_headers, opts)
     timeout = timeout(conn, opts)
 
-    with {:ok, conn, _ref} <- send_request(conn, "POST", path, headers, body),
+    with {:ok, conn} <- ensure_connected(conn),
+         {:ok, conn, _ref} <- send_request(conn, "POST", path, headers, body),
          {:ok, conn, columns, headers, reader} <- recv_declare(conn, decode, timeout) do
       result = %Result{
         command: command,
@@ -164,6 +159,10 @@ defmodule Ch.Connection do
       }
 
       {:ok, query, result, {conn, reader}}
+    else
+      {:error, _reason, _conn} = client_error -> client_error
+      {:disconnect, _reason, _conn} = disconnect -> disconnect
+      {:disconnect_and_retry, reason, conn} -> {:disconnect, reason, conn}
     end
   end
 
@@ -321,11 +320,9 @@ defmodule Ch.Connection do
 
   @impl true
   def handle_execute(query, {:stream, _params} = params, opts, conn) do
-    with {:ok, conn} <- ensure_connected(conn) do
-      conn
-      |> telemetry_start(query, opts)
-      |> traced(&execute(query, params, opts, &1))
-    end
+    conn
+    |> telemetry_start(query, opts)
+    |> traced(&connected_execute(query, params, opts, &1))
   end
 
   def handle_execute(query, {:stream, _ref, :eof} = params, opts, conn) do
@@ -339,12 +336,10 @@ defmodule Ch.Connection do
   end
 
   def handle_execute(query, params, opts, conn) do
-    with {:ok, conn} <- ensure_connected(conn) do
-      conn
-      |> telemetry_start(query, opts)
-      |> traced(&execute(query, params, opts, &1))
-      |> reply_for_decode()
-    end
+    conn
+    |> telemetry_start(query, opts)
+    |> traced(&connected_execute(query, params, opts, &1))
+    |> reply_for_decode()
   end
 
   defp telemetry_start(conn, query, opts) do
@@ -390,6 +385,12 @@ defmodule Ch.Connection do
       telemetry ->
         Telemetry.stop(telemetry, error)
         HTTP.delete_private(conn, :telemetry)
+    end
+  end
+
+  defp connected_execute(query, params, opts, conn) do
+    with {:ok, conn} <- ensure_connected(conn) do
+      execute(query, params, opts, conn)
     end
   end
 

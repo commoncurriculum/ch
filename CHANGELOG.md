@@ -7,6 +7,13 @@
 - The stop event carries `:num_rows` and covers decoding the result.
 - An insert `Ch.stream/4` whose source raises before its last chunk closes the connection, so ClickHouse commits none of it, and its query stops with a `%Ch.Error{}`.
 - A query whose caller is killed while it runs emits no stop event: the connection process cannot see it. A stream whose caller times out is stopped by the pool when it disconnects.
+- Fix RowBinary encoding of empty `Dynamic` arrays, which omitted the array-length byte and made ClickHouse reject the value (`Serialization is not implemented for type Nothing`). https://github.com/plausible/ch/pull/474
+- Check idle HTTP connections before sending queries and retry through the pool if the check fails. Stop automatically retrying queries once sending starts, preventing lost responses from silently duplicating inserts. https://github.com/plausible/ch/pull/467
+
+  - Pooled queries, including `SELECT` and `INSERT`, now return an error instead of retrying when the response times out after the query has been sent.
+  - A connection closing while sending a query or receiving its response now returns an error instead of retrying the pooled query. This includes `INSERT` statements sent via `Ch.query/4` with an Enumerable body.
+  - If an INSERT commits but its response is lost, Ch returns a connection error without repeating the completed write.
+  - Require Mint 1.11 or newer so nonblocking receive probes keep healthy connections open on timeout.
 
 ## 0.9.3 (2026-10-15)
 

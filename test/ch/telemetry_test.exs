@@ -307,4 +307,19 @@ defmodule Ch.TelemetryTest do
 
     assert_receive {:telemetry, [:ch, :query, :stop], _, %{error: %Mint.TransportError{}}}
   end
+
+  test "a query never sent because its connection is closed emits no events" do
+    {:ok, conn} = Mint.HTTP.connect(:http, "localhost", 8123, mode: :passive)
+    {:ok, conn} = Mint.HTTP.close(conn)
+    query = Ch.Query.build("select 1")
+    params = DBConnection.Query.encode(query, [], [])
+
+    assert {:disconnect_and_retry, %Mint.HTTPError{reason: :closed}, _conn} =
+             Ch.Connection.handle_execute(query, params, [], conn)
+
+    assert {:disconnect, %Mint.HTTPError{reason: :closed}, _conn} =
+             Ch.Connection.handle_declare(query, params, [], conn)
+
+    refute_received {:telemetry, _event, _measurements, _metadata}
+  end
 end

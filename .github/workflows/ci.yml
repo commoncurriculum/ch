@@ -17,6 +17,7 @@ jobs:
       MIX_ENV: test
 
     strategy:
+      fail-fast: false
       matrix:
         include:
           # some old elixir/erlang and pre-JSON ClickHouse versions
@@ -26,8 +27,9 @@ jobs:
             clickhouse: 24.5.4.49
 
           # the latest elixir/erlang version with all static checks
-          - elixir: ">0"
-            otp: ">0"
+          # (not ">0": setup-beam reads builds.hex.pm's `v1.21` branch build as a 1.21 release)
+          - elixir: "1.20.x"
+            otp: "29.x"
             clickhouse: latest
             dialyzer: true
             lint: true

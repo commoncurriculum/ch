@@ -302,6 +302,65 @@ defmodule Ch.TelemetryTest do
     refute_receive {:ended, _, ^ref, _}, 200
   end
 
+  test "a query retried after its pooled socket closed emits one span per attempt" do
+    test = self()
+    socket_opts = [:binary, {:active, true}, {:packet, :raw}]
+    {:ok, clickhouse} = :gen_tcp.connect({127, 0, 0, 1}, 8123, socket_opts)
+    {:ok, listen} = :gen_tcp.listen(0, socket_opts)
+    {:ok, port} = :inet.port(listen)
+
+    handler_id = make_ref()
+
+    :telemetry.attach_many(
+      handler_id,
+      @events,
+      fn
+        event, _measurements, %{port: ^port} = metadata, _config ->
+          send(test, {:proxied, List.last(event), metadata})
+
+        _event, _measurements, _metadata, _config ->
+          :ok
+      end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(handler_id) end)
+
+    ExUnit.CaptureLog.capture_log([async: true], fn ->
+      conn =
+        start_supervised!({Ch, database: Ch.Test.database(), port: port, pool_size: 1},
+          id: :proxied
+        )
+
+      {:ok, mint} = :gen_tcp.accept(listen)
+      :ok = :gen_tcp.send(clickhouse, Ch.Test.intercept_packets(mint))
+      :ok = :gen_tcp.send(mint, Ch.Test.intercept_packets(clickhouse))
+
+      :ok = DBConnection.run(conn, fn _conn -> :ok end)
+      :ok = :gen_tcp.close(mint)
+      Ch.Test.query("select 1")
+
+      query = Task.async(fn -> Ch.query(conn, "select 1") end)
+
+      {:ok, mint} = :gen_tcp.accept(listen)
+      :ok = :gen_tcp.send(clickhouse, Ch.Test.intercept_packets(mint))
+      :ok = :gen_tcp.send(mint, Ch.Test.intercept_packets(clickhouse))
+      :ok = :gen_tcp.send(clickhouse, Ch.Test.intercept_packets(mint))
+      :ok = :gen_tcp.send(mint, Ch.Test.intercept_packets(clickhouse))
+
+      assert {:ok, %{rows: [[1]]}} = Task.await(query)
+    end)
+
+    assert_received {:proxied, :start, %{telemetry_span_context: first}}
+
+    assert_received {:proxied, :stop,
+                     %{telemetry_span_context: ^first, error: %Mint.TransportError{}}}
+
+    assert_received {:proxied, :start, %{telemetry_span_context: second}}
+    assert_received {:proxied, :stop, %{telemetry_span_context: ^second, error: nil}}
+    refute_received {:proxied, _, _}
+  end
+
   test "a connection error is reported on stop", %{conn: conn} do
     assert {:error, %Mint.TransportError{}} = Ch.query(conn, "select sleep(1)", [], timeout: 100)
 

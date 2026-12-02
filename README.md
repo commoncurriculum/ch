@@ -205,7 +205,7 @@ settings = [async_insert: 1]
 
 Every query, from `Ch.query/4`, `Ch.stream/4` or Ecto, emits `[:ch, :query, :start]` and then `[:ch, :query, :stop]` (or `[:ch, :query, :exception]` if it raises) in the calling process. The events follow `:telemetry.span/3`'s measurements and carry a `:telemetry_span_context`.
 
-Metadata: `:query` (the `%Ch.Query{}`), `:database`, `:hostname`, `:port` and `:source`, the query's `:source` option, which Ecto sets to the table. The stop event adds `:error`, the `%Ch.Error{}` or transport error the query returned, or `nil`, and `:num_rows`: the rows decoded for a read, or the rows ClickHouse reports written for an insert, or `nil` when there are none to count. A query stops after its result is decoded.
+Metadata: `:query` (the `%Ch.Query{}`), `:database`, `:hostname`, `:port`, `:source`, the query's `:source` option, which Ecto sets to the table, and `:settings`, the keyword list of ClickHouse settings sent with the query: the connection's `:settings` merged with the query's, the query's winning, or `nil` if they can't be merged. The stop event adds `:error`, the `%Ch.Error{}` or transport error the query returned, or `nil`, and `:num_rows`: the rows decoded for a read, or the rows ClickHouse reports written for an insert, or `nil` when there are none to count. A query stops after its result is decoded.
 
 A query whose caller is killed while the query runs emits no stop event, because only the caller holds it. A `Ch.stream/4` that the pool disconnects, for example after a checkout timeout, is stopped by the connection process with the error.
 

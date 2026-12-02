@@ -328,10 +328,17 @@ defmodule Ch.Connection do
         database: get_opts_or_private(conn, opts, :database),
         hostname: HTTP.get_private(conn, :hostname),
         port: HTTP.get_private(conn, :port),
-        source: Keyword.get(opts, :source)
+        source: Keyword.get(opts, :source),
+        settings: telemetry_settings(conn, opts)
       })
 
     HTTP.put_private(conn, :telemetry, telemetry)
+  end
+
+  defp telemetry_settings(conn, opts) do
+    settings(conn, opts)
+  rescue
+    _ -> nil
   end
 
   defp traced(conn, fun) do

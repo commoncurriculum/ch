@@ -245,6 +245,76 @@ defmodule Ch.TelemetryTest do
     assert_receive {:telemetry, [:ch, :query, :stop], _, %{error: nil}}
   end
 
+  test "the connection's settings are in the metadata" do
+    conn =
+      start_supervised!({Ch, database: Ch.Test.database(), settings: [max_threads: 2]},
+        id: :settings
+      )
+
+    assert {:ok, _} = Ch.query(conn, "select 1")
+    assert_receive {:telemetry, [:ch, :query, :start], _, %{settings: settings}}
+    assert Keyword.get_values(settings, :max_threads) == [2]
+  end
+
+  test "the query's settings are in the metadata", %{conn: conn} do
+    assert {:ok, _} = Ch.query(conn, "select 1", [], settings: [max_block_size: 7])
+    assert_receive {:telemetry, [:ch, :query, :stop], _, %{settings: settings}}
+    assert Keyword.get_values(settings, :max_block_size) == [7]
+  end
+
+  test "the metadata has the settings ClickHouse runs the query with, the query's winning" do
+    conn =
+      start_supervised!(
+        {Ch, database: Ch.Test.database(), settings: [max_threads: 2, max_block_size: 5]},
+        id: :merged_settings
+      )
+
+    assert {:ok, %{rows: [[3, 5]]}} =
+             Ch.query(
+               conn,
+               "select toUInt64(getSetting('max_threads')), toUInt64(getSetting('max_block_size'))",
+               [],
+               settings: [max_threads: 3]
+             )
+
+    assert_receive {:telemetry, [:ch, :query, :start], _, %{settings: settings}}
+    assert Keyword.get_values(settings, :max_threads) == [3]
+    assert Keyword.get_values(settings, :max_block_size) == [5]
+  end
+
+  test "a query in another dialect carries the dialect in the metadata", %{conn: conn} do
+    settings = [dialect: "kusto", allow_experimental_kusto_dialect: 1]
+    assert {:ok, %{rows: [[1]]}} = Ch.query(conn, "print x=1", [], settings: settings)
+
+    assert_receive {:telemetry, [:ch, :query, :start], _,
+                    %{query: %Ch.Query{statement: "print x=1"}, settings: start_settings}}
+
+    assert Keyword.take(start_settings, [:dialect, :allow_experimental_kusto_dialect]) == settings
+    assert_receive {:telemetry, [:ch, :query, :stop], _, %{settings: ^start_settings}}
+  end
+
+  test "a streamed query's settings are in the metadata", %{conn: conn} do
+    DBConnection.run(conn, fn conn ->
+      conn
+      |> Ch.stream("select number from numbers(3)", [], settings: [max_block_size: 1])
+      |> Stream.run()
+    end)
+
+    assert_receive {:telemetry, [:ch, :query, :start], _, %{settings: settings}}
+    assert Keyword.get_values(settings, :max_block_size) == [1]
+  end
+
+  test "settings that cannot be sent still end the query with the exception", %{conn: conn} do
+    assert_raise ArgumentError, fn ->
+      Ch.query(conn, "select 1", [], settings: [{"max_threads", 1}])
+    end
+
+    assert_receive {:telemetry, [:ch, :query, :start], _, %{settings: nil}}
+
+    assert_receive {:telemetry, [:ch, :query, :exception], _,
+                    %{kind: :error, reason: %ArgumentError{}}}
+  end
+
   def send_from_any_process(event, _measurements, metadata, test) do
     send(test, {:ended, List.last(event), metadata.telemetry_span_context, metadata})
   end

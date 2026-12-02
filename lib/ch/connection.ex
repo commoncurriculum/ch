@@ -31,7 +31,7 @@ defmodule Ch.Connection do
       handshake = Query.build("select 1, version()")
       params = DBConnection.Query.encode(handshake, _params = [], _opts = [])
 
-      case execute(handshake, params, _opts = [], conn) do
+      case execute(handshake, params, _opts = [], settings(conn, []), conn) do
         {:ok, handshake, responses, conn} ->
           case DBConnection.Query.decode(handshake, responses, _opts = []) do
             %Result{rows: [[1, version]]} ->
@@ -119,16 +119,18 @@ defmodule Ch.Connection do
 
   @impl DBConnection
   def handle_declare(query, params, opts, conn) do
+    settings = settings(conn, opts)
+
     conn
-    |> telemetry_start(query, opts)
-    |> traced(&declare(query, params, opts, &1))
+    |> telemetry_start(query, opts, settings)
+    |> traced(&declare(query, params, opts, settings, &1))
   end
 
-  defp declare(query, params, opts, conn) do
+  defp declare(query, params, opts, settings, conn) do
     %Query{command: command, decode: decode} = query
     {query_params, extra_headers, body} = params
 
-    path = path(conn, query_params, opts)
+    path = path(settings, query_params)
     headers = headers(conn, extra_headers, opts)
     timeout = timeout(conn, opts)
 
@@ -299,29 +301,33 @@ defmodule Ch.Connection do
 
   @impl DBConnection
   def handle_execute(query, {:stream, _params} = params, opts, conn) do
+    settings = settings(conn, opts)
+
     conn
-    |> telemetry_start(query, opts)
-    |> traced(&connected_execute(query, params, opts, &1))
+    |> telemetry_start(query, opts, settings)
+    |> traced(&connected_execute(query, params, opts, settings, &1))
   end
 
-  def handle_execute(query, {:stream, _ref, :eof} = params, opts, conn) do
+  def handle_execute(query, {:stream, ref, :eof}, opts, conn) do
     conn
-    |> traced(&execute(query, params, opts, &1))
+    |> traced(&stream_chunk(query, ref, :eof, opts, &1))
     |> reply_for_decode()
   end
 
-  def handle_execute(query, {:stream, _ref, _chunk} = params, opts, conn) do
-    traced(conn, &execute(query, params, opts, &1))
+  def handle_execute(query, {:stream, ref, chunk}, opts, conn) do
+    traced(conn, &stream_chunk(query, ref, chunk, opts, &1))
   end
 
   def handle_execute(query, params, opts, conn) do
+    settings = settings(conn, opts)
+
     conn
-    |> telemetry_start(query, opts)
-    |> traced(&connected_execute(query, params, opts, &1))
+    |> telemetry_start(query, opts, settings)
+    |> traced(&connected_execute(query, params, opts, settings, &1))
     |> reply_for_decode()
   end
 
-  defp telemetry_start(conn, query, opts) do
+  defp telemetry_start(conn, query, opts, settings) do
     telemetry =
       Telemetry.start(%{
         query: query,
@@ -329,16 +335,24 @@ defmodule Ch.Connection do
         hostname: HTTP.get_private(conn, :hostname),
         port: HTTP.get_private(conn, :port),
         source: Keyword.get(opts, :source),
-        settings: telemetry_settings(conn, opts)
+        settings: settings_metadata(settings)
       })
 
     HTTP.put_private(conn, :telemetry, telemetry)
   end
 
-  defp telemetry_settings(conn, opts) do
-    settings(conn, opts)
-  rescue
-    _ -> nil
+  # ClickHouse's HTTPHandler consumes these itself instead of applying them as settings
+  # (reserved_param_names and the param_ prefix in src/Server/HTTPHandler.cpp).
+  @http_interface_params ~w(compress decompress user password quota_key query_id stacktrace role
+    buffer_size wait_end_of_query session_id session_timeout session_check client_protocol_version
+    close_session)
+
+  defp settings_metadata(settings) do
+    for {key, value} <- settings,
+        key = to_string(key),
+        key not in @http_interface_params and not String.starts_with?(key, "param_"),
+        into: %{},
+        do: {key, to_string(value)}
   end
 
   defp traced(conn, fun) do
@@ -374,9 +388,9 @@ defmodule Ch.Connection do
     end
   end
 
-  defp connected_execute(query, params, opts, conn) do
+  defp connected_execute(query, params, opts, settings, conn) do
     with {:ok, conn} <- ensure_connected(conn) do
-      execute(query, params, opts, conn)
+      execute(query, params, opts, settings, conn)
     end
   end
 
@@ -402,10 +416,10 @@ defmodule Ch.Connection do
     end
   end
 
-  defp execute(%Query{} = query, {:stream, params}, opts, conn) do
+  defp execute(%Query{} = query, {:stream, params}, opts, settings, conn) do
     {query_params, extra_headers, body} = params
 
-    path = path(conn, query_params, opts)
+    path = path(settings, query_params)
     headers = headers(conn, extra_headers, opts)
 
     with {:ok, conn, ref} <- send_request(conn, "POST", path, headers, :stream) do
@@ -416,28 +430,10 @@ defmodule Ch.Connection do
     end
   end
 
-  defp execute(%Query{} = query, {:stream, ref, body}, opts, conn) do
-    case HTTP.stream_request_body(conn, ref, body) do
-      {:ok, conn} ->
-        case body do
-          :eof ->
-            with {:ok, conn, responses} <- receive_full_response(conn, timeout(conn, opts)) do
-              {:ok, query, responses, conn}
-            end
-
-          _other ->
-            {:ok, query, ref, conn}
-        end
-
-      {:error, conn, reason} ->
-        {:disconnect, reason, conn}
-    end
-  end
-
-  defp execute(%Query{command: :insert} = query, params, opts, conn) do
+  defp execute(%Query{command: :insert} = query, params, opts, settings, conn) do
     {query_params, extra_headers, body} = params
 
-    path = path(conn, query_params, opts)
+    path = path(settings, query_params)
     headers = headers(conn, extra_headers, opts)
 
     result =
@@ -454,16 +450,34 @@ defmodule Ch.Connection do
     end
   end
 
-  defp execute(query, params, opts, conn) do
+  defp execute(query, params, opts, settings, conn) do
     {query_params, extra_headers, body} = params
 
-    path = path(conn, query_params, opts)
+    path = path(settings, query_params)
     headers = headers(conn, extra_headers, opts)
 
     case request(conn, "POST", path, headers, body, opts) do
       {:ok, conn, responses} -> {:ok, query, responses, conn}
       {:error, _reason, _conn} = client_error -> client_error
       {:disconnect, _reason, _conn} = disconnect -> disconnect
+    end
+  end
+
+  defp stream_chunk(%Query{} = query, ref, body, opts, conn) do
+    case HTTP.stream_request_body(conn, ref, body) do
+      {:ok, conn} ->
+        case body do
+          :eof ->
+            with {:ok, conn, responses} <- receive_full_response(conn, timeout(conn, opts)) do
+              {:ok, query, responses, conn}
+            end
+
+          _other ->
+            {:ok, query, ref, conn}
+        end
+
+      {:error, conn, reason} ->
+        {:disconnect, reason, conn}
     end
   end
 
@@ -617,8 +631,7 @@ defmodule Ch.Connection do
     end
   end
 
-  defp path(conn, query_params, opts) do
-    settings = settings(conn, opts)
+  defp path(settings, query_params) do
     "/?" <> URI.encode_query(settings ++ query_params)
   end
 

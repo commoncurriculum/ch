@@ -5,7 +5,8 @@
 - Emit `[:ch, :query, :start | :stop | :exception]` telemetry events for every query.
 - Query telemetry for a `Ch.stream/4` read stops after its last row; a `Ch.stream/4` insert is one query.
 - The stop event carries `:num_rows` and covers decoding the result.
-- Query telemetry metadata carries `:settings`, the connection's settings merged with the query's, as sent to ClickHouse.
+- Query telemetry metadata carries `:settings`: a map of the ClickHouse settings Ch put on the request URL, as strings, the last value winning. The HTTP interface's own parameters (`user`, `password`, `session_id`, ...) are not settings and are left out; session and profile settings aren't included.
+- `:settings` Ch can't merge, such as a map, raises before the query's telemetry starts instead of inside it.
 - An insert `Ch.stream/4` whose source raises before its last chunk closes the connection, so ClickHouse commits none of it, and its query stops with a `%Ch.Error{}`.
 - A query whose caller is killed while it runs emits no stop event: the connection process cannot see it. A stream whose caller times out is stopped by the pool when it disconnects.
 

@@ -252,14 +252,14 @@ defmodule Ch.TelemetryTest do
       )
 
     assert {:ok, _} = Ch.query(conn, "select 1")
-    assert_receive {:telemetry, [:ch, :query, :start], _, %{settings: settings}}
-    assert Keyword.get_values(settings, :max_threads) == [2]
+    assert_receive {:telemetry, [:ch, :query, :start], _, %{settings: %{"max_threads" => "2"}}}
   end
 
   test "the query's settings are in the metadata", %{conn: conn} do
     assert {:ok, _} = Ch.query(conn, "select 1", [], settings: [max_block_size: 7])
-    assert_receive {:telemetry, [:ch, :query, :stop], _, %{settings: settings}}
-    assert Keyword.get_values(settings, :max_block_size) == [7]
+    assert_receive {:telemetry, [:ch, :query, :start], _, %{settings: start_settings}}
+    assert %{"max_block_size" => "7"} = start_settings
+    assert_receive {:telemetry, [:ch, :query, :stop], _, %{settings: ^start_settings}}
   end
 
   test "the metadata has the settings ClickHouse runs the query with, the query's winning" do
@@ -277,21 +277,48 @@ defmodule Ch.TelemetryTest do
                settings: [max_threads: 3]
              )
 
-    assert_receive {:telemetry, [:ch, :query, :start], _, %{settings: settings}}
-    assert Keyword.get_values(settings, :max_threads) == [3]
-    assert Keyword.get_values(settings, :max_block_size) == [5]
+    assert_receive {:telemetry, [:ch, :query, :start], _,
+                    %{settings: %{"max_threads" => "3", "max_block_size" => "5"}}}
+  end
+
+  test "a setting given twice is in the metadata with the value ClickHouse uses, the last", %{
+    conn: conn
+  } do
+    assert {:ok, %{rows: [[3]]}} =
+             Ch.query(conn, "select toUInt64(getSetting('max_threads'))", [],
+               settings: [max_threads: 1, max_threads: 3]
+             )
+
+    assert_receive {:telemetry, [:ch, :query, :start], _, %{settings: %{"max_threads" => "3"}}}
   end
 
   @tag :kusto
-  test "a query in another dialect carries the dialect in the metadata", %{conn: conn} do
-    settings = [dialect: "kusto", allow_experimental_kusto_dialect: 1]
-    assert {:ok, %{rows: [[1]]}} = Ch.query(conn, "print x=1", [], settings: settings)
+  test "a query's dialect setting is in the metadata as it is written on the URL", %{conn: conn} do
+    assert {:ok, %{rows: [[1]]}} =
+             Ch.query(conn, "print x=1", [],
+               settings: [dialect: :kusto, allow_experimental_kusto_dialect: true]
+             )
 
     assert_receive {:telemetry, [:ch, :query, :start], _,
-                    %{query: %Ch.Query{statement: "print x=1"}, settings: start_settings}}
+                    %{
+                      settings: %{
+                        "dialect" => "kusto",
+                        "allow_experimental_kusto_dialect" => "true"
+                      }
+                    }}
+  end
 
-    assert Keyword.take(start_settings, [:dialect, :allow_experimental_kusto_dialect]) == settings
-    assert_receive {:telemetry, [:ch, :query, :stop], _, %{settings: ^start_settings}}
+  test "the HTTP interface's own parameters are not settings, so not in the metadata", %{
+    conn: conn
+  } do
+    http_params = [user: "default", password: "", quota_key: "q", session_id: "telemetry-test"]
+
+    assert {:ok, %{rows: [["default"]]}} =
+             Ch.query(conn, "select currentUser()", [], settings: [max_threads: 2] ++ http_params)
+
+    assert_receive {:telemetry, [:ch, :query, :start], _, %{settings: settings}}
+    assert settings["max_threads"] == "2"
+    assert Map.take(settings, ~w(user password quota_key session_id)) == %{}
   end
 
   test "a streamed query's settings are in the metadata", %{conn: conn} do
@@ -301,19 +328,34 @@ defmodule Ch.TelemetryTest do
       |> Stream.run()
     end)
 
-    assert_receive {:telemetry, [:ch, :query, :start], _, %{settings: settings}}
-    assert Keyword.get_values(settings, :max_block_size) == [1]
+    assert_receive {:telemetry, [:ch, :query, :start], _, %{settings: %{"max_block_size" => "1"}}}
   end
 
-  test "settings that cannot be sent still end the query with the exception", %{conn: conn} do
+  test "a streamed insert's settings are in the metadata", %{conn: conn} do
+    Ch.query!(conn, "create table telemetry_settings_insert(a UInt8) engine Memory")
+    on_exit(fn -> Ch.Test.query("drop table telemetry_settings_insert") end)
+    assert_receive {:telemetry, [:ch, :query, :stop], _, _}
+
+    DBConnection.run(conn, fn conn ->
+      stream =
+        Ch.stream(conn, "insert into telemetry_settings_insert(a) format RowBinary", [],
+          encode: false,
+          settings: [max_insert_block_size: 10]
+        )
+
+      Enum.into([Ch.RowBinary.encode_row([1], ["UInt8"])], stream)
+    end)
+
+    assert_receive {:telemetry, [:ch, :query, :start], _,
+                    %{settings: %{"max_insert_block_size" => "10"}}}
+  end
+
+  test "settings that are not a keyword list raise before the query starts", %{conn: conn} do
     assert_raise FunctionClauseError, fn ->
       Ch.query(conn, "select 1", [], settings: %{max_threads: 1})
     end
 
-    assert_receive {:telemetry, [:ch, :query, :start], _, %{settings: nil}}
-
-    assert_receive {:telemetry, [:ch, :query, :exception], _,
-                    %{kind: :error, reason: :function_clause}}
+    refute_received {:telemetry, [:ch, :query, _], _, _}
   end
 
   def send_from_any_process(event, _measurements, metadata, test) do

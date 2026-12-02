@@ -311,18 +311,7 @@ defmodule Ch.TelemetryTest do
 
     handler_id = make_ref()
 
-    :telemetry.attach_many(
-      handler_id,
-      @events,
-      fn
-        event, _measurements, %{port: ^port} = metadata, _config ->
-          send(test, {:proxied, List.last(event), metadata})
-
-        _event, _measurements, _metadata, _config ->
-          :ok
-      end,
-      nil
-    )
+    :telemetry.attach_many(handler_id, @events, &__MODULE__.send_proxied/4, {test, port})
 
     on_exit(fn -> :telemetry.detach(handler_id) end)
 
@@ -349,16 +338,22 @@ defmodule Ch.TelemetryTest do
       :ok = :gen_tcp.send(mint, Ch.Test.intercept_packets(clickhouse))
 
       assert {:ok, %{rows: [[1]]}} = Task.await(query)
+      send(test, {:caller, query.pid})
     end)
 
-    assert_received {:proxied, :start, %{telemetry_span_context: first}}
+    assert_received {:caller, caller}
+    assert_received {:proxied, ^caller, :start, %{telemetry_span_context: first}}
 
-    assert_received {:proxied, :stop,
+    assert_received {:proxied, ^caller, :stop,
                      %{telemetry_span_context: ^first, error: %Mint.TransportError{}}}
 
-    assert_received {:proxied, :start, %{telemetry_span_context: second}}
-    assert_received {:proxied, :stop, %{telemetry_span_context: ^second, error: nil}}
-    refute_received {:proxied, _, _}
+    assert_received {:proxied, ^caller, :start, %{telemetry_span_context: second}}
+    assert_received {:proxied, ^caller, :stop, %{telemetry_span_context: ^second, error: nil}}
+    refute_received {:proxied, _, _, _}
+  end
+
+  def send_proxied(event, _measurements, metadata, {test, port}) do
+    if metadata.port == port, do: send(test, {:proxied, self(), List.last(event), metadata})
   end
 
   test "a connection error is reported on stop", %{conn: conn} do

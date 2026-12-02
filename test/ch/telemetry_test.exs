@@ -302,6 +302,63 @@ defmodule Ch.TelemetryTest do
     refute_receive {:ended, _, ^ref, _}, 200
   end
 
+  @tag capture_log: true
+  test "a query retried after its pooled socket closed emits one span per attempt" do
+    socket_opts = [:binary, active: true, packet: :raw]
+    {:ok, clickhouse} = :gen_tcp.connect({127, 0, 0, 1}, 8123, socket_opts)
+    {:ok, listen} = :gen_tcp.listen(0, socket_opts)
+    {:ok, port} = :inet.port(listen)
+
+    handler_id = make_ref()
+    :telemetry.attach_many(handler_id, @events, &__MODULE__.send_proxied/4, {self(), port})
+    on_exit(fn -> :telemetry.detach(handler_id) end)
+
+    conn =
+      start_supervised!({Ch, database: Ch.Test.database(), port: port, pool_size: 1},
+        id: :proxied
+      )
+
+    {:ok, mint} = :gen_tcp.accept(listen)
+    forward_exchange(mint, clickhouse)
+    :ok = DBConnection.run(conn, fn _conn -> :ok end)
+    :ok = :gen_tcp.close(mint)
+
+    query = Task.async(fn -> Ch.query(conn, "select 1") end)
+
+    {:ok, mint} = :gen_tcp.accept(listen)
+    forward_exchange(mint, clickhouse)
+    forward_exchange(mint, clickhouse)
+
+    assert {:ok, %{rows: [[1]]}} = Task.await(query)
+    caller = query.pid
+
+    assert [
+             {^caller, :start, %{telemetry_span_context: first}},
+             {^caller, :stop, %{telemetry_span_context: first, error: %Mint.TransportError{}}},
+             {^caller, :start, %{telemetry_span_context: second}},
+             {^caller, :stop, %{telemetry_span_context: second, error: nil}}
+           ] = proxied_events()
+
+    assert first != second
+  end
+
+  def send_proxied(event, _measurements, metadata, {test, port}) do
+    if metadata.port == port, do: send(test, {:proxied, self(), List.last(event), metadata})
+  end
+
+  defp forward_exchange(mint, clickhouse) do
+    :ok = :gen_tcp.send(clickhouse, Ch.Test.intercept_packets(mint))
+    :ok = :gen_tcp.send(mint, Ch.Test.intercept_packets(clickhouse))
+  end
+
+  defp proxied_events do
+    receive do
+      {:proxied, pid, event, metadata} -> [{pid, event, metadata} | proxied_events()]
+    after
+      0 -> []
+    end
+  end
+
   test "a connection error is reported on stop", %{conn: conn} do
     assert {:error, %Mint.TransportError{}} = Ch.query(conn, "select sleep(1)", [], timeout: 100)
 

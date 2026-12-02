@@ -9,7 +9,7 @@ defmodule Ch.Connection do
 
   @typep conn :: HTTP.t()
 
-  @impl true
+  @impl DBConnection
   @spec connect([Ch.start_option()]) :: {:ok, conn} | {:error, Error.t() | Mint.Types.error()}
   def connect(opts) do
     scheme = String.to_existing_atom(opts[:scheme] || "http")
@@ -79,7 +79,7 @@ defmodule Ch.Connection do
     end)
   end
 
-  @impl true
+  @impl DBConnection
   @spec ping(conn) :: {:ok, conn} | {:disconnect, Mint.Types.error() | Error.t(), conn}
   def ping(conn) do
     headers = [{"user-agent", @user_agent}]
@@ -91,33 +91,33 @@ defmodule Ch.Connection do
     end
   end
 
-  @impl true
+  @impl DBConnection
   @spec checkout(conn) :: {:ok, conn}
   def checkout(conn), do: {:ok, conn}
 
   # we "support" these four tx callbacks for Repo.checkout
   # even though ClickHouse doesn't support txs
 
-  @impl true
+  @impl DBConnection
   def handle_begin(_opts, conn), do: {:ok, %{}, conn}
-  @impl true
+  @impl DBConnection
   def handle_commit(_opts, conn), do: {:ok, %{}, conn}
-  @impl true
+  @impl DBConnection
   def handle_rollback(_opts, conn), do: {:ok, %{}, conn}
-  @impl true
+  @impl DBConnection
   def handle_status(_opts, conn), do: {:idle, conn}
 
-  @impl true
+  @impl DBConnection
   def handle_prepare(_query, _opts, conn) do
     {:error, Error.exception("prepared statements are not supported"), conn}
   end
 
-  @impl true
+  @impl DBConnection
   def handle_close(_query, _opts, conn) do
     {:error, Error.exception("prepared statements are not supported"), conn}
   end
 
-  @impl true
+  @impl DBConnection
   def handle_declare(query, params, opts, conn) do
     conn
     |> telemetry_start(query, opts)
@@ -134,10 +134,11 @@ defmodule Ch.Connection do
 
     with {:ok, conn} <- ensure_connected(conn),
          {:ok, conn, _ref} <- send_request(conn, "POST", path, headers, body),
-         {:ok, conn, columns, headers, reader} <- recv_declare(conn, decode, timeout) do
+         {:ok, conn, columns, types, headers, reader} <- recv_declare(conn, decode, timeout) do
       result = %Result{
         command: command,
         columns: columns,
+        types: types,
         rows: [],
         num_rows: 0,
         headers: headers,
@@ -161,29 +162,15 @@ defmodule Ch.Connection do
     case HTTP.recv(conn, 0, timeout) do
       {:ok, conn, responses} ->
         case handle_recv_declare(responses, acc) do
-          {:ok, columns, headers, reader} ->
-            {:ok, conn, columns, headers, reader}
+          {:ok, columns, types, headers, reader} ->
+            {:ok, conn, columns, types, headers, reader}
 
           {:more, acc} ->
             recv_declare_continue(conn, acc, timeout)
 
           :error ->
-            all_responses_result =
-              case handle_all_responses(responses, []) do
-                {:ok, responses} -> {:ok, conn, responses}
-                {:more, acc} -> recv_all(conn, acc, timeout)
-              end
-
-            with {:ok, conn, responses} <- all_responses_result do
-              [_status, headers | data] = responses
-              message = IO.iodata_to_binary(data)
-
-              code =
-                if code = get_header(headers, "x-clickhouse-exception-code") do
-                  String.to_integer(code)
-                end
-
-              {:error, Error.exception(code: code, message: message), conn}
+            with {:ok, conn, [status, headers | data]} <- recv_all(conn, timeout, responses) do
+              {:error, Error.new(status, headers, data), conn}
             end
         end
 
@@ -206,7 +193,7 @@ defmodule Ch.Connection do
     else
       _ ->
         reader = %{decode: false, responses: responses}
-        {:ok, _columns = nil, headers, reader}
+        {:ok, _columns = nil, _types = nil, headers, reader}
     end
   end
 
@@ -215,8 +202,14 @@ defmodule Ch.Connection do
 
     case RowBinary.decode_header(buffer) do
       {:ok, names, types, buffer} ->
-        reader = %{buffer: buffer, types: types, state: nil, responses: responses}
-        {:ok, names, acc.headers, reader}
+        reader = %{
+          buffer: buffer,
+          types: RowBinary.decoding_types(types),
+          state: nil,
+          responses: responses
+        }
+
+        {:ok, names, types, acc.headers, reader}
 
       :more ->
         handle_recv_declare(responses, %{acc | buffer: buffer})
@@ -230,7 +223,7 @@ defmodule Ch.Connection do
   defp maybe_concat_buffer(buffer, data) when is_binary(buffer), do: buffer <> data
   defp maybe_concat_buffer([], data), do: data
 
-  @impl true
+  @impl DBConnection
   def handle_fetch(query, %Result{} = result, opts, {conn, reader}) do
     case traced(conn, &fetch(query, result, opts, {&1, reader})) do
       {:cont, result, {conn, %{decode: false} = reader}} ->
@@ -290,7 +283,7 @@ defmodule Ch.Connection do
     end
   end
 
-  @impl true
+  @impl DBConnection
   def handle_deallocate(_query, %Result{} = result, _opts, {conn, _reader}) do
     case HTTP.open_request_count(conn) do
       0 ->
@@ -304,7 +297,7 @@ defmodule Ch.Connection do
     end
   end
 
-  @impl true
+  @impl DBConnection
   def handle_execute(query, {:stream, _params} = params, opts, conn) do
     conn
     |> telemetry_start(query, opts)
@@ -467,7 +460,7 @@ defmodule Ch.Connection do
     end
   end
 
-  @impl true
+  @impl DBConnection
   def disconnect(error, {conn, _reader}) do
     disconnect(error, conn)
   end
@@ -531,52 +524,49 @@ defmodule Ch.Connection do
           | {:error, Error.t(), conn}
           | {:disconnect, Mint.Types.error(), conn}
   defp receive_full_response(conn, timeout) do
-    with {:ok, conn, responses} <- recv_all(conn, [], timeout) do
+    with {:ok, conn, responses} <- recv_all(conn, timeout, []) do
       case responses do
         [200, headers | _rest] ->
           conn = ensure_same_server(conn, headers)
           {:ok, conn, responses}
 
-        [_status, headers | data] ->
-          message = IO.iodata_to_binary(data)
-
-          code =
-            if code = get_header(headers, "x-clickhouse-exception-code") do
-              String.to_integer(code)
-            end
-
-          {:error, Error.exception(code: code, message: message), conn}
+        [status, headers | data] ->
+          {:error, Error.new(status, headers, data), conn}
       end
     end
   end
 
-  @spec recv_all(conn, [response], timeout()) ::
+  @spec recv_all(conn, timeout(), [Mint.Types.response()]) ::
           {:ok, conn, [response]} | {:disconnect, Mint.Types.error(), conn}
-  defp recv_all(conn, acc, timeout) do
+  defp recv_all(conn, timeout, responses) do
+    recv_all(conn, timeout, responses, nil, [], [])
+  end
+
+  defp recv_all(conn, timeout, [{:status, _ref, status} | rest], _status, _headers, _data) do
+    recv_all(conn, timeout, rest, status, [], [])
+  end
+
+  defp recv_all(conn, timeout, [{:headers, _ref, headers} | rest], status, acc_headers, data) do
+    recv_all(conn, timeout, rest, status, acc_headers ++ headers, data)
+  end
+
+  defp recv_all(conn, timeout, [{:data, _ref, chunk} | rest], status, headers, data) do
+    recv_all(conn, timeout, rest, status, headers, [chunk | data])
+  end
+
+  defp recv_all(conn, _timeout, [{:done, _ref}], status, headers, data) do
+    {:ok, conn, [status, headers | :lists.reverse(data)]}
+  end
+
+  defp recv_all(conn, timeout, [], status, headers, data) do
     case HTTP.recv(conn, 0, timeout) do
       {:ok, conn, responses} ->
-        case handle_all_responses(responses, acc) do
-          {:ok, responses} -> {:ok, conn, responses}
-          {:more, acc} -> recv_all(conn, acc, timeout)
-        end
+        recv_all(conn, timeout, responses, status, headers, data)
 
       {:error, conn, reason, _responses} ->
         {:disconnect, reason, conn}
     end
   end
-
-  defp handle_all_responses([{:status, _ref, status} | rest], _acc) do
-    handle_all_responses(rest, [status])
-  end
-
-  for tag <- [:data, :headers] do
-    defp handle_all_responses([{unquote(tag), _ref, data} | rest], acc) do
-      handle_all_responses(rest, [data | acc])
-    end
-  end
-
-  defp handle_all_responses([{:done, _ref}], acc), do: {:ok, :lists.reverse(acc)}
-  defp handle_all_responses([], acc), do: {:more, acc}
 
   defp maybe_put_private(conn, _k, nil), do: conn
   defp maybe_put_private(conn, k, v), do: HTTP.put_private(conn, k, v)

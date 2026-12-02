@@ -282,6 +282,7 @@ defmodule Ch.TelemetryTest do
     assert Keyword.get_values(settings, :max_block_size) == [5]
   end
 
+  @tag :kusto
   test "a query in another dialect carries the dialect in the metadata", %{conn: conn} do
     settings = [dialect: "kusto", allow_experimental_kusto_dialect: 1]
     assert {:ok, %{rows: [[1]]}} = Ch.query(conn, "print x=1", [], settings: settings)
@@ -305,14 +306,14 @@ defmodule Ch.TelemetryTest do
   end
 
   test "settings that cannot be sent still end the query with the exception", %{conn: conn} do
-    assert_raise ArgumentError, fn ->
-      Ch.query(conn, "select 1", [], settings: [{"max_threads", 1}])
+    assert_raise FunctionClauseError, fn ->
+      Ch.query(conn, "select 1", [], settings: %{max_threads: 1})
     end
 
     assert_receive {:telemetry, [:ch, :query, :start], _, %{settings: nil}}
 
     assert_receive {:telemetry, [:ch, :query, :exception], _,
-                    %{kind: :error, reason: %ArgumentError{}}}
+                    %{kind: :error, reason: :function_clause}}
   end
 
   def send_from_any_process(event, _measurements, metadata, test) do

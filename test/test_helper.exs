@@ -44,8 +44,8 @@ extra_exclude =
       [:time]
 
     true ->
-      # Time, Variant, JSON, and Dynamic types are not supported in older ClickHouse versions we have in the CI
-      [:time, :variant, :json, :dynamic]
+      # Time, Variant, JSON, and Dynamic types and allow_experimental_kusto_dialect are not supported in older ClickHouse versions we have in the CI
+      [:time, :variant, :json, :dynamic, :kusto]
   end
 
 ExUnit.start(exclude: [:slow | extra_exclude])

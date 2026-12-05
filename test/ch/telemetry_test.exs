@@ -62,6 +62,29 @@ defmodule Ch.TelemetryTest do
     assert stop_metadata == Map.merge(start_metadata, %{error: nil, num_rows: 1})
   end
 
+  test "the metadata carries the query_id ClickHouse runs the query under", %{conn: conn} do
+    assert {:ok, %{rows: [[server_query_id]]}} = Ch.query(conn, "select queryID()")
+    assert_receive {:telemetry, [:ch, :query, :start], _, %{query_id: ^server_query_id}}
+    assert_receive {:telemetry, [:ch, :query, :stop], _, %{query_id: ^server_query_id}}
+  end
+
+  test "each query gets its own query_id", %{conn: conn} do
+    assert {:ok, _} = Ch.query(conn, "select 1")
+    assert {:ok, _} = Ch.query(conn, "select 1")
+    assert_receive {:telemetry, [:ch, :query, :stop], _, %{query_id: first}}
+    assert_receive {:telemetry, [:ch, :query, :stop], _, %{query_id: second}}
+    assert first != second
+  end
+
+  test "a query_id setting passed to the query is kept", %{conn: conn} do
+    query_id = "mine-#{System.unique_integer([:positive])}"
+
+    assert {:ok, %{rows: [[^query_id]]}} =
+             Ch.query(conn, "select queryID()", [], settings: [query_id: query_id])
+
+    assert_receive {:telemetry, [:ch, :query, :stop], _, %{query_id: ^query_id}}
+  end
+
   test "the query's source option is in the metadata", %{conn: conn} do
     assert {:ok, _} = Ch.query(conn, "select 1", [], source: "events")
     assert_receive {:telemetry, [:ch, :query, :stop], _, %{source: "events"}}

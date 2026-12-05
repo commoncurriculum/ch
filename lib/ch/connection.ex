@@ -119,6 +119,8 @@ defmodule Ch.Connection do
 
   @impl DBConnection
   def handle_declare(query, params, opts, conn) do
+    opts = put_new_query_id(opts)
+
     conn
     |> telemetry_start(query, opts)
     |> traced(&declare(query, params, opts, &1))
@@ -299,6 +301,8 @@ defmodule Ch.Connection do
 
   @impl DBConnection
   def handle_execute(query, {:stream, _params} = params, opts, conn) do
+    opts = put_new_query_id(opts)
+
     conn
     |> telemetry_start(query, opts)
     |> traced(&connected_execute(query, params, opts, &1))
@@ -315,16 +319,25 @@ defmodule Ch.Connection do
   end
 
   def handle_execute(query, params, opts, conn) do
+    opts = put_new_query_id(opts)
+
     conn
     |> telemetry_start(query, opts)
     |> traced(&connected_execute(query, params, opts, &1))
     |> reply_for_decode()
   end
 
+  defp put_new_query_id(opts) do
+    settings = Keyword.get(opts, :settings, [])
+    query_id = Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
+    Keyword.put(opts, :settings, Keyword.put_new(settings, :query_id, query_id))
+  end
+
   defp telemetry_start(conn, query, opts) do
     telemetry =
       Telemetry.start(%{
         query: query,
+        query_id: opts |> Keyword.fetch!(:settings) |> Keyword.fetch!(:query_id),
         database: get_opts_or_private(conn, opts, :database),
         hostname: HTTP.get_private(conn, :hostname),
         port: HTTP.get_private(conn, :port),

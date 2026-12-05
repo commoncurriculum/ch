@@ -62,6 +62,51 @@ defmodule Ch.TelemetryTest do
     assert stop_metadata == Map.merge(start_metadata, %{error: nil, num_rows: 1})
   end
 
+  test "the metadata carries the query_id ClickHouse runs the query under", %{conn: conn} do
+    assert {:ok, %{rows: [[server_query_id]]}} = Ch.query(conn, "select queryID()")
+    assert_receive {:telemetry, [:ch, :query, :start], _, %{query_id: ^server_query_id}}
+    assert_receive {:telemetry, [:ch, :query, :stop], _, %{query_id: ^server_query_id}}
+  end
+
+  test "a stream carries the query_id ClickHouse runs it under", %{conn: conn} do
+    [%{rows: [[server_query_id]]} | _] =
+      DBConnection.run(conn, fn conn ->
+        conn |> Ch.stream("select queryID()") |> Enum.to_list()
+      end)
+
+    assert_receive {:telemetry, [:ch, :query, :stop], _, %{query_id: ^server_query_id}}
+  end
+
+  test "each query gets its own query_id", %{conn: conn} do
+    assert {:ok, _} = Ch.query(conn, "select 1")
+    assert {:ok, _} = Ch.query(conn, "select 1")
+    assert_receive {:telemetry, [:ch, :query, :stop], _, %{query_id: first}}
+    assert_receive {:telemetry, [:ch, :query, :stop], _, %{query_id: second}}
+    assert first != second
+  end
+
+  test "a query_id setting passed to the query is kept", %{conn: conn} do
+    query_id = "mine-#{System.unique_integer([:positive])}"
+
+    assert {:ok, %{rows: [[^query_id]]}} =
+             Ch.query(conn, "select queryID()", [], settings: [query_id: query_id])
+
+    assert_receive {:telemetry, [:ch, :query, :stop], _, %{query_id: ^query_id}}
+  end
+
+  test "a query_id in the connection's settings is not used" do
+    conn =
+      start_supervised!(
+        {Ch, database: Ch.Test.database(), settings: [query_id: "connection-query-id"]},
+        id: :connection_query_id
+      )
+
+    assert {:ok, %{rows: [[first_id]]}} = Ch.query(conn, "select queryID()")
+    assert {:ok, %{rows: [[second_id]]}} = Ch.query(conn, "select queryID()")
+    assert first_id != "connection-query-id"
+    assert first_id != second_id
+  end
+
   test "the query's source option is in the metadata", %{conn: conn} do
     assert {:ok, _} = Ch.query(conn, "select 1", [], source: "events")
     assert_receive {:telemetry, [:ch, :query, :stop], _, %{source: "events"}}
@@ -333,13 +378,14 @@ defmodule Ch.TelemetryTest do
     caller = query.pid
 
     assert [
-             {^caller, :start, %{telemetry_span_context: first}},
+             {^caller, :start, %{telemetry_span_context: first, query_id: first_id}},
              {^caller, :stop, %{telemetry_span_context: first, error: %Mint.TransportError{}}},
-             {^caller, :start, %{telemetry_span_context: second}},
+             {^caller, :start, %{telemetry_span_context: second, query_id: second_id}},
              {^caller, :stop, %{telemetry_span_context: second, error: nil}}
            ] = proxied_events()
 
     assert first != second
+    assert first_id != second_id
   end
 
   def send_proxied(event, _measurements, metadata, {test, port}) do

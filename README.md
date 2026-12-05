@@ -207,7 +207,7 @@ Every query, from `Ch.query/4`, `Ch.stream/4` or Ecto, emits `[:ch, :query, :sta
 
 Metadata: `:query` (the `%Ch.Query{}`), `:query_id`, `:database`, `:hostname`, `:port` and `:source`, the query's `:source` option, which Ecto sets to the table. The stop event adds `:error`, the `%Ch.Error{}` or transport error the query returned, or `nil`, and `:num_rows`: the rows decoded for a read, or the rows ClickHouse reports written for an insert, or `nil` when there are none to count. A query stops after its result is decoded.
 
-`:query_id` is the id ClickHouse runs the query under, so the query's rows in `system.query_log` and `system.asynchronous_insert_log` can be found from its span. Ch sends a random one with every query, and a new one with each attempt, unless the query's `:settings` give a `query_id`.
+`:query_id` is the id ClickHouse runs the query under, so the query's rows in `system.query_log` and `system.asynchronous_insert_log` can be found from its span. Ch sends a random one with every query, and a new one with each attempt, unless the query's `:settings` give a `query_id`. A `query_id` in the connection's `:settings` is not used.
 
 A query run on the pool (`Ch.query/4`, `Ch.query!/4`, or Ecto outside a transaction) whose connection is found closed before sending is retried on a fresh connection, up to the query's `:checkout_retries` option (default 3). Inside `DBConnection.run/3`, a transaction or a `Ch.stream/4`, it returns that error instead. Each attempt is its own span, and the abandoned attempt stops with the error it would have returned.
 

@@ -68,6 +68,15 @@ defmodule Ch.TelemetryTest do
     assert_receive {:telemetry, [:ch, :query, :stop], _, %{query_id: ^server_query_id}}
   end
 
+  test "a stream carries the query_id ClickHouse runs it under", %{conn: conn} do
+    [%{rows: [[server_query_id]]} | _] =
+      DBConnection.run(conn, fn conn ->
+        conn |> Ch.stream("select queryID()") |> Enum.to_list()
+      end)
+
+    assert_receive {:telemetry, [:ch, :query, :stop], _, %{query_id: ^server_query_id}}
+  end
+
   test "each query gets its own query_id", %{conn: conn} do
     assert {:ok, _} = Ch.query(conn, "select 1")
     assert {:ok, _} = Ch.query(conn, "select 1")
@@ -356,13 +365,14 @@ defmodule Ch.TelemetryTest do
     caller = query.pid
 
     assert [
-             {^caller, :start, %{telemetry_span_context: first}},
+             {^caller, :start, %{telemetry_span_context: first, query_id: first_id}},
              {^caller, :stop, %{telemetry_span_context: first, error: %Mint.TransportError{}}},
-             {^caller, :start, %{telemetry_span_context: second}},
+             {^caller, :start, %{telemetry_span_context: second, query_id: second_id}},
              {^caller, :stop, %{telemetry_span_context: second, error: nil}}
            ] = proxied_events()
 
     assert first != second
+    assert first_id != second_id
   end
 
   def send_proxied(event, _measurements, metadata, {test, port}) do

@@ -5,7 +5,7 @@
 - Emit `[:ch, :query, :start | :stop | :exception]` telemetry events for every query.
 - Query telemetry for a `Ch.stream/4` read stops after its last row; a `Ch.stream/4` insert is one query.
 - The stop event carries `:num_rows` and covers decoding the result.
-- Every query is sent with a random `query_id` setting, unless its `:settings` give one (a `query_id` in the connection's `:settings` is no longer sent), and its telemetry events carry it as `:query_id`.
+- Every query is sent with a random `query_id` setting, unless its `:settings` give one (a `query_id` in the connection's `:settings` is dropped), and its telemetry events carry it as `:query_id`.
 - An insert `Ch.stream/4` whose source raises before its last chunk closes the connection, so ClickHouse commits none of it, and its query stops with a `%Ch.Error{}`.
 - A query run on the pool and retried because its connection was closed emits a span per attempt; the abandoned attempt stops with the error it would have returned.
 - A query whose caller is killed while it runs emits no stop event: the connection process cannot see it. A stream whose caller times out is stopped by the pool when it disconnects.

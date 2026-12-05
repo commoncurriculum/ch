@@ -94,6 +94,19 @@ defmodule Ch.TelemetryTest do
     assert_receive {:telemetry, [:ch, :query, :stop], _, %{query_id: ^query_id}}
   end
 
+  test "a query_id in the connection's settings is not used" do
+    conn =
+      start_supervised!(
+        {Ch, database: Ch.Test.database(), settings: [query_id: "connection-query-id"]},
+        id: :connection_query_id
+      )
+
+    assert {:ok, %{rows: [[first_id]]}} = Ch.query(conn, "select queryID()")
+    assert {:ok, %{rows: [[second_id]]}} = Ch.query(conn, "select queryID()")
+    assert first_id != "connection-query-id"
+    assert first_id != second_id
+  end
+
   test "the query's source option is in the metadata", %{conn: conn} do
     assert {:ok, _} = Ch.query(conn, "select 1", [], source: "events")
     assert_receive {:telemetry, [:ch, :query, :stop], _, %{source: "events"}}

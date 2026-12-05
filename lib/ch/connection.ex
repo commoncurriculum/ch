@@ -26,7 +26,10 @@ defmodule Ch.Connection do
         |> maybe_put_private(:database, opts[:database])
         |> maybe_put_private(:username, opts[:username])
         |> maybe_put_private(:password, opts[:password])
-        |> maybe_put_private(:settings, opts[:settings])
+        |> maybe_put_private(
+          :settings,
+          opts[:settings] && Keyword.delete(opts[:settings], :query_id)
+        )
 
       handshake = Query.build("select 1, version()")
       params = DBConnection.Query.encode(handshake, _params = [], _opts = [])
@@ -322,7 +325,7 @@ defmodule Ch.Connection do
 
   defp start_query(conn, query, opts) do
     settings = Keyword.get(opts, :settings, [])
-    query_id = Keyword.get_lazy(settings, :query_id, &new_query_id/0)
+    query_id = Keyword.get(settings, :query_id) || new_query_id()
     opts = Keyword.put(opts, :settings, Keyword.put(settings, :query_id, query_id))
     {telemetry_start(conn, query, query_id, opts), opts}
   end

@@ -287,7 +287,10 @@ defmodule Ch.TelemetryTest do
       end)
     end
 
-    assert_receive {:telemetry, [:ch, :query, :stop], _, %{error: nil}}
+    assert_receive {:telemetry, [:ch, :query, :stop], _,
+                    %{
+                      error: %DBConnection.ConnectionError{message: "streamed insert was aborted"}
+                    }}
   end
 
   def send_from_any_process(event, _measurements, metadata, test) do

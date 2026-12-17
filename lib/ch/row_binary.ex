@@ -109,6 +109,8 @@ defmodule Ch.RowBinary do
             ],
        do: t
 
+  defp encoding_type({:json, _options} = type), do: type
+
   defp encoding_type({:datetime = d, tz}) when is_binary(tz), do: {d, tz}
 
   defp encoding_type({:fixed_string, _len} = t), do: t
@@ -189,6 +191,8 @@ defmodule Ch.RowBinary do
       nil -> 0
     end
   end
+
+  def encode({:json, _options}, json), do: encode(:json, json)
 
   def encode(:json, json) do
     # assuming it can be sent as text and not "native" binary JSON
@@ -698,7 +702,9 @@ defmodule Ch.RowBinary do
   end
 
   @doc """
-  Same as `decode_rows/1` but the first element is a list of column names.
+  Decodes column names and rows from `RowBinaryWithNamesAndTypes`.
+
+  The returned list starts with the column names, followed by the rows.
 
   Example:
 
@@ -713,8 +719,10 @@ defmodule Ch.RowBinary do
   end
 
   @doc """
-  Same as `decode_names_and_rows/1` but the second element is a list of
-  ClickHouse type names as strings.
+  Decodes column names, ClickHouse type names, and rows from `RowBinaryWithNamesAndTypes`.
+
+  The returned list starts with the column names. A list of type names as strings
+  comes next, followed by the rows.
 
   Example:
 
@@ -792,6 +800,8 @@ defmodule Ch.RowBinary do
   defp decoding_type(t) when is_binary(t) do
     decoding_type(Ch.Types.decode(t))
   end
+
+  defp decoding_type({:json, _options}), do: :json
 
   defp decoding_type(t)
        when t in [

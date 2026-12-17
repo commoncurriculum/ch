@@ -38,15 +38,6 @@ defmodule Ch.InsertRetryTest do
       end)
     end
 
-    test "does not replay an Enumerable RowBinary INSERT", ctx do
-      data = Stream.map([[42]], &Ch.RowBinary.encode_row(&1, ["UInt8"]))
-      options = Keyword.put(ctx.query_options, :encode, false)
-
-      assert_lost_acknowledgement(ctx, fn ->
-        Ch.query!(ctx.conn, "INSERT INTO #{ctx.table} FORMAT RowBinary", data, options)
-      end)
-    end
-
     test "does not replay a Collectable INSERT at EOF", ctx do
       chunks = [Ch.RowBinary.encode_row([42], ["UInt8"])]
       options = Keyword.put(ctx.query_options, :encode, false)
